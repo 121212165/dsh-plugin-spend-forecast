@@ -2,6 +2,8 @@ export { name, Config, apply, inject, expandHome, readLedger } from './plugin.ts
 export type { Config as SpendForecastConfig } from './plugin.ts';
 export {
   forecast,
+  currencyOf,
+  groupRecordsByCurrency,
   renderForecast,
   daysLeftInMonth,
   rateWindow,
