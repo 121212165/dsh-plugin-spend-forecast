@@ -27,6 +27,7 @@ export type Trend = 'accelerating' | 'easing' | 'flat' | 'unknown';
 export const ACCELERATING_RATIO = 1.25;
 export const EASING_RATIO = 0.8;
 
+/** Every monetary field in a result is denominated in the same currency. */
 export interface Forecast {
   /** the short (configured) window */
   windowDays: number;
@@ -52,6 +53,35 @@ export interface Forecast {
   projectedMonthEndMajor: number;
 }
 
+/** Currency for a ledger row. Missing currency is kept distinct rather than
+ * guessed, so unlabelled micros can never be combined with a known currency. */
+export function currencyOf(record: LedgerRecordLike): string {
+  return record.currency?.trim().toUpperCase() || 'UNKNOWN';
+}
+
+/** Split ledger rows before any operation that returns a single-currency total. */
+export function groupRecordsByCurrency(records: LedgerRecordLike[]): Map<string, LedgerRecordLike[]> {
+  const groups = new Map<string, LedgerRecordLike[]>();
+  for (const record of records) {
+    const currency = currencyOf(record);
+    const group = groups.get(currency);
+    if (group) group.push(record);
+    else groups.set(currency, [record]);
+  }
+  return groups;
+}
+
+function assertSingleCurrency(records: LedgerRecordLike[], operation: string): void {
+  const currencies = new Set(
+    records
+      .filter((record) => (record.costMicros ?? 0) !== 0)
+      .map(currencyOf),
+  );
+  if (currencies.size > 1) {
+    throw new TypeError(`${operation} requires one currency; received ${[...currencies].sort().join(', ')}. Group records by currency first.`);
+  }
+}
+
 export function daysLeftInMonth(now: Date): number {
   const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0));
   return end.getUTCDate() - now.getUTCDate();
@@ -63,6 +93,7 @@ function withinWindow(record: LedgerRecordLike, cutoff: number): boolean {
 }
 
 export function rateWindow(records: LedgerRecordLike[], now: Date, days: number): RateWindow {
+  assertSingleCurrency(records, 'rateWindow');
   const cutoff = now.getTime() - days * 86_400_000;
   const byDay = new Map<string, Micros>();
   for (const record of records) {
@@ -80,6 +111,7 @@ export function rateWindow(records: LedgerRecordLike[], now: Date, days: number)
 
 /** Spend split by the model that produced it, largest first, over the short window. */
 export function modelBreakdown(records: LedgerRecordLike[], now: Date, days: number): ModelSpend[] {
+  assertSingleCurrency(records, 'modelBreakdown');
   const cutoff = now.getTime() - days * 86_400_000;
   const byModel = new Map<string, Micros>();
   let total: Micros = 0;
@@ -104,6 +136,7 @@ export function trendOf(short: RateWindow, long: RateWindow): { trend: Trend; ra
 }
 
 export function forecast(records: LedgerRecordLike[], now: Date, windowDays: number, budgetMajor: number | null, longWindowDays = 30): Forecast {
+  assertSingleCurrency(records, 'forecast');
   const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
   let totalMicros: Micros = 0;
   let spentThisMonthMicros: Micros = 0;

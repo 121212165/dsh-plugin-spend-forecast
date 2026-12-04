@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ACCELERATING_RATIO, EASING_RATIO, MODEL_TOP_N, forecast, modelBreakdown, rateWindow, renderForecast, daysLeftInMonth, trendOf } from '../src/forecast.ts';
+import { ACCELERATING_RATIO, EASING_RATIO, MODEL_TOP_N, forecast, groupRecordsByCurrency, modelBreakdown, rateWindow, renderForecast, daysLeftInMonth, trendOf } from '../src/forecast.ts';
 import type { LedgerRecordLike } from '../src/ledger-contract.ts';
 
 const NOW = new Date('2026-09-29T12:00:00.000Z'); // 1 day left in September
@@ -34,6 +34,24 @@ test('records outside the window and previous months are excluded from the rate'
   const result = forecast(records, NOW, 7, null);
   assert.equal(result.dailyRateMicros, 1_000_000);
   assert.equal(result.spentThisMonthMicros, 10_000_000); // includes the 09-10 outlier this month
+});
+
+test('currency groups stay separate and scalar forecasts reject unlike micros', () => {
+  const mixed: LedgerRecordLike[] = [
+    { ...record('2026-09-29', 2_000_000), currency: 'CNY' },
+    { ...record('2026-09-29', 1_000_000), currency: 'USD' },
+  ];
+  const grouped = groupRecordsByCurrency(mixed);
+  assert.deepEqual([...grouped.keys()], ['CNY', 'USD']);
+  assert.equal(forecast(grouped.get('CNY')!, NOW, 7, null).totalMicros, 2_000_000);
+  assert.equal(forecast(grouped.get('USD')!, NOW, 7, null).totalMicros, 1_000_000);
+  assert.throws(() => forecast(mixed, NOW, 7, null), /requires one currency.*CNY, USD/);
+  assert.throws(() => rateWindow(mixed, NOW, 7), /requires one currency/);
+  assert.throws(() => modelBreakdown(mixed, NOW, 7), /requires one currency/);
+
+  const unlabelled: LedgerRecordLike = { at: '2026-09-29T10:00:00.000Z', costMicros: 500_000 };
+  assert.deepEqual([...groupRecordsByCurrency([mixed[0]!, unlabelled]).keys()], ['CNY', 'UNKNOWN']);
+  assert.throws(() => forecast([mixed[0]!, unlabelled], NOW, 7, null), /requires one currency.*CNY, UNKNOWN/);
 });
 
 test('budget countdown uses integer floor and flags exhaustion', () => {

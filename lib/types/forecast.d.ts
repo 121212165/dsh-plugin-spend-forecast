@@ -21,6 +21,7 @@ export interface ModelSpend {
 export type Trend = 'accelerating' | 'easing' | 'flat' | 'unknown';
 export declare const ACCELERATING_RATIO = 1.25;
 export declare const EASING_RATIO = 0.8;
+/** Every monetary field in a result is denominated in the same currency. */
 export interface Forecast {
     /** the short (configured) window */
     windowDays: number;
@@ -45,6 +46,11 @@ export interface Forecast {
     /** projected month-end spend in whole units */
     projectedMonthEndMajor: number;
 }
+/** Currency for a ledger row. Missing currency is kept distinct rather than
+ * guessed, so unlabelled micros can never be combined with a known currency. */
+export declare function currencyOf(record: LedgerRecordLike): string;
+/** Split ledger rows before any operation that returns a single-currency total. */
+export declare function groupRecordsByCurrency(records: LedgerRecordLike[]): Map<string, LedgerRecordLike[]>;
 export declare function daysLeftInMonth(now: Date): number;
 export declare function rateWindow(records: LedgerRecordLike[], now: Date, days: number): RateWindow;
 /** Spend split by the model that produced it, largest first, over the short window. */

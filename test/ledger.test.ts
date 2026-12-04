@@ -90,7 +90,7 @@ test('apply mounts one command; bad windows fail loud naming the plugin', () => 
   assert.equal(commands.length, 0, 'disabled mounts nothing');
 });
 
-test('/forecast reads the ledger and prints both windows, the trend, and the model split', () => {
+test('/forecast reports mixed CNY and USD records separately without converting or summing them', () => {
   const { commands, dataDir } = mount();
   const empty = commands[0]!.handler();
   assert.equal(empty.kind, 'error', 'an empty ledger is a refusal, not a zero-cost forecast');
@@ -112,13 +112,21 @@ test('/forecast reads the ledger and prints both windows, the trend, and the mod
   );
 
   const text = commands[0]!.handler().text;
+  assert.ok(text.includes('【CNY】'), text);
   assert.ok(text.includes('短窗 7 天 ¥3.00/天'), text);
   assert.ok(text.includes('长窗 30 天 ¥2.33/天'), text);
-  assert.ok(text.includes('趋势 在加速 ↑'), text);
+  assert.ok(text.includes('本月已花 ¥'), text);
   assert.ok(text.includes('按模型（近 7 天）：deepseek-chat ¥4.00（67%） · step-5 ¥2.00（33%）'), text);
-  assert.ok(text.includes('非 CNY 记录未计入预测'), text);
-  assert.ok(!text.includes('us-priced'), 'a foreign-currency model is scoped out of every line, breakdown included');
+  assert.ok(text.includes('【USD】'), text);
+  assert.ok(text.includes('短窗 7 天 $0.50/天'), text);
+  assert.ok(text.includes('本月已花 $'), text);
+  assert.ok(text.includes('us-priced'), 'the USD model is forecast within its own currency group');
+  assert.ok(text.includes('混合币种，未换算：CNY、USD 分别预测，不进行汇率合并'), text);
+  assert.ok(text.includes('预算仅应用于 CNY'), text);
   assert.ok(text.includes('烧完预算'), text);
+  assert.ok(!text.includes('日均 ¥4.50') && !text.includes('日均 $4.50'), 'CNY and USD micros are never added together');
+  const usdSection = text.split('【USD】')[1]!.split('\n\n')[0]!;
+  assert.ok(!usdSection.includes('烧完预算'), 'the primary-currency budget is not duplicated into the USD forecast');
 });
 
 test('/forecast publishes the forecast.json contract for /today to mirror', () => {
