@@ -3,7 +3,7 @@
 > 🧩 **dsh 插件家族**（22 件）：总目录 **[dsh-plugin-family](https://github.com/121212165/dsh-plugin-family)** ｜ 明星插件：**[ide-hub](https://github.com/121212165/dsh-plugin-ide-hub)** 跨 IDE 统一管理 · **[task-forge](https://github.com/121212165/dsh-plugin-task-forge)** 跨窗口无损交接 · **[quota](https://github.com/121212165/dsh-plugin-quota)** 实时用量仪表
 
 
-**EN** · Projects spend from cost-ledger sidecars: dual-window daily burn (7d vs 30d) with a trend verdict, month-end extrapolation, the exact date a budget runs dry, and a per-model breakdown (`/forecast`). · 12 `node --test` green (9 pure + 3 wire) · ran against a real ledger on this machine and matched hand calculation · month-boundary extrapolation not exercised.
+**EN** · Projects spend from cost-ledger sidecars: dual-window daily burn (7d vs 30d) with a trend verdict, month-end extrapolation, the exact date a budget runs dry, and a per-model breakdown (`/forecast`). · 25 `node --test` green (10 pure + 5 ledger + 10 wire/lifecycle) · live-mounted against `@deepseek-ai/dsh@0.2.2-rc.1` in an isolated profile · month-boundary extrapolation not exercised.
 
 DeepSeek Harness (dsh) 插件：**花费预测**。读 [cost-ledger](https://github.com/121212165/dsh-plugin-cost-ledger) 的台账边车，算出**双窗日均（7 天 vs 30 天）与趋势**、本月月末预测、烧穿预算的**具体日期**、以及这些钱花在哪个模型上。
 
@@ -13,7 +13,7 @@ DeepSeek Harness (dsh) 插件：**花费预测**。读 [cost-ledger](https://git
 
 ## 用法
 
-- **`/forecast`**：双窗日均与趋势、本月已花、月末预测、烧完预算的日期、按模型分解。
+- **`/forecast`**：双窗日均与趋势、本月已花、月末预测、烧完预算的日期、按模型分解。不接受任何参数（`/forecast foo` 返回用法错误）。
 
 ```text
 日均 $3.00（2/7 个活跃天） · 本月已花 $6.00
@@ -47,7 +47,7 @@ DeepSeek Harness (dsh) 插件：**花费预测**。读 [cost-ledger](https://git
 
 ## 安装
 
-三步，实测于 `@deepseek-ai/dsh@0.1.7-alpha.1`（需 `pnpm` 在 PATH 上）：
+三步（需 `pnpm` 在 PATH 上；原始安装流程实测于 `@deepseek-ai/dsh@0.1.7-alpha.1`，本轮审计在 `@deepseek-ai/dsh@0.2.2-rc.1` 的隔离 profile 中验证挂载与命令）：
 
 ```sh
 # ① 装进 profile：dsh plugin 把参数原样转发给 pnpm，git 包会自动跑 prepare 构建 lib/
@@ -64,6 +64,9 @@ dsh plugin --profile web add github:121212165/dsh-plugin-spend-forecast
 自检挂载：`dsh --profile web --dump-config | grep dsh-plugin-spend-forecast`，应看到该条目。
 ## 验证状态
 
-- 12 个 `node --test` 全绿：`test/forecast.test.ts` 9 个纯函数（双窗日均只算活跃天、趋势死区上下界、模型分组与份额、月末外推、预算钳 0 与烧完日期、空台账）+ `test/ledger.test.ts` 3 个装配层（`readLedger` 只认月份文件并计数坏行、坏配置启动点名 spend-forecast、`/forecast` 端到端读真临时台账并核对每一行输出）。
+- 25 个 `node --test` 全绿：`test/forecast.test.ts` 10 个纯函数（双窗日均只算活跃天、趋势死区上下界、模型分组与份额、月末外推、预算钳 0 与烧完日期、空台账、趋势/模型输出）+ `test/ledger.test.ts` 5 个台账层（`readLedger` 只认月份普通文件并计数坏行；`expandHome` 只展开 `~`/`~/`/`~\\`；`/forecast foo` 拒绝参数；非目录 `dataDir` 返回干净错误而非 ENOTDIR；同名目录条目被忽略而非 EISDIR；非字符串 `currency`/`modelId`/`provider` 行被跳过并显示计数）+ `test/wire.test.ts` 10 个装配/生命周期（挂载、配置校验、端到端 `forecast.json`、坏行与空台账）。
+- 真实 DSH 隔离 profile 验证（`@deepseek-ai/dsh@0.2.2-rc.1`）：正常种子台账与 `/forecast` 正常输出、`/forecast foo` 返回用法错误、阻塞 `dataDir`（普通文件）返回干净错误、非字符串字段行被跳过并提示 `2 行损坏/不完整被跳过`。
 - 本机 live：读真实 cost-ledger 边车跑通，数字与手算一致。
 - 未验证：跨月切换时的月末外推（只在本月内实测）。
+
+
