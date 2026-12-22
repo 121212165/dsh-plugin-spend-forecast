@@ -5,7 +5,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
 import type {} from '@deepseek-ai/dsh-commands';
-import { readFileSync, existsSync, readdirSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, mkdirSync, renameSync, writeFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -35,15 +35,20 @@ export const Config = Schema.object({
 });
 
 export function expandHome(path: string): string {
-  return path.startsWith('~') ? join(homedir(), path.slice(1)) : path;
+  if (path === '~') return homedir();
+  if (path.startsWith('~/') || path.startsWith('~\\')) return join(homedir(), path.slice(2));
+  return path;
 }
 
 export function readLedger(dataDir: string): { records: LedgerRecordLike[]; skipped: number } {
   const records: LedgerRecordLike[] = [];
   let skipped = 0;
   if (!existsSync(dataDir)) return { records, skipped };
+  if (!statSync(dataDir).isDirectory()) throw new Error(`dataDir 不是目录: ${dataDir}`);
   for (const name of readdirSync(dataDir).filter((file) => /^ledger-\d{4}-(0[1-9]|1[0-2])\.jsonl$/.test(file)).sort()) {
-    for (const line of readFileSync(join(dataDir, name), 'utf8').split(/\r?\n/)) {
+    const file = join(dataDir, name);
+    if (!statSync(file).isFile()) continue;
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
       if (!line.trim()) continue;
       try {
         const value = JSON.parse(line) as LedgerRecordLike;
@@ -54,6 +59,18 @@ export function readLedger(dataDir: string): { records: LedgerRecordLike[]; skip
           continue;
         }
         if (value.costMicros !== undefined && (typeof value.costMicros !== 'number' || !Number.isFinite(value.costMicros) || value.costMicros < 0)) {
+          skipped++;
+          continue;
+        }
+        if (value.currency !== undefined && typeof value.currency !== 'string') {
+          skipped++;
+          continue;
+        }
+        if (value.modelId !== undefined && typeof value.modelId !== 'string') {
+          skipped++;
+          continue;
+        }
+        if (value.provider !== undefined && typeof value.provider !== 'string') {
           skipped++;
           continue;
         }
@@ -93,41 +110,47 @@ export function apply(ctx: Context, config: Config): void {
   ctx.commands.register({
     name: 'forecast',
     description: '花费预测：7/30 天双窗日均与趋势、月末预测、烧完预算的日期、按模型分解（读 cost-ledger 台账）',
-    handler: () => {
-      const { records, skipped } = readLedger(dataDir);
-      if (!records.length) return { kind: 'error', text: `台账为空（${dataDir}）。先装 dsh-plugin-cost-ledger 积累数据。` };
-      // Rank currencies using the existing most-frequent-currency convention,
-      // but calculate and show every currency independently.
-      const spendRecords = records.filter((record) => (record.costMicros ?? 0) > 0);
-      const groups = [...groupRecordsByCurrency(spendRecords.length ? spendRecords : records).entries()]
-        .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
-      const dominant = groups[0]![0];
-      const mixed = groups.length > 1;
-      const now = new Date();
-      const forecasts = groups.map(([currency, scoped]) => {
-        // The configured budget has no separate currency field; preserve its
-        // prior association with the primary currency and never apply it twice.
-        const budget = currency === dominant && currency !== 'UNKNOWN' ? config.budgetMajor : null;
-        return { currency, result: forecast(scoped, now, config.windowDays, budget, config.longWindowDays) };
-      });
-      const primary = forecasts[0]!;
-      const notes: string[] = [];
-      if (mixed) {
-        notes.push(`混合币种，未换算：${forecasts.map(({ currency }) => currency).join('、')} 分别预测，不进行汇率合并`);
+    handler: (args?: { rawInput?: string | undefined }) => {
+      const raw = String(args?.rawInput ?? '').trim();
+      if (raw) return { kind: 'error', text: '用法：/forecast（不接受参数）' };
+      try {
+        const { records, skipped } = readLedger(dataDir);
+        if (!records.length) return { kind: 'error', text: `台账为空（${dataDir}）。先装 dsh-plugin-cost-ledger 积累数据。` };
+        // Rank currencies using the existing most-frequent-currency convention,
+        // but calculate and show every currency independently.
+        const spendRecords = records.filter((record) => (record.costMicros ?? 0) > 0);
+        const groups = [...groupRecordsByCurrency(spendRecords.length ? spendRecords : records).entries()]
+          .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+        const dominant = groups[0]![0];
+        const mixed = groups.length > 1;
+        const now = new Date();
+        const forecasts = groups.map(([currency, scoped]) => {
+          // The configured budget has no separate currency field; preserve its
+          // prior association with the primary currency and never apply it twice.
+          const budget = currency === dominant && currency !== 'UNKNOWN' ? config.budgetMajor : null;
+          return { currency, result: forecast(scoped, now, config.windowDays, budget, config.longWindowDays) };
+        });
+        const primary = forecasts[0]!;
+        const notes: string[] = [];
+        if (mixed) {
+          notes.push(`混合币种，未换算：${forecasts.map(({ currency }) => currency).join('、')} 分别预测，不进行汇率合并`);
+        }
+        if (dominant === 'UNKNOWN') {
+          notes.push(`台账记录缺少币种标签，金额以 ? 标注${config.budgetMajor > 0 ? '，未应用月度预算' : ''}`);
+        } else if (mixed && config.budgetMajor > 0) {
+          notes.push(`预算仅应用于 ${dominant}`);
+        }
+        if (skipped > 0) notes.push(`台账里有 ${skipped} 行损坏/不完整被跳过`);
+        const sections = forecasts.map(({ currency, result }) => {
+          const rendered = renderForecast(result, currency);
+          return mixed ? `【${currency}】\n${rendered}` : rendered;
+        });
+        const text = sections.join('\n\n') + (notes.length ? `\n⚠ ${notes.join('；')}` : '');
+        publish(composeForecastSummary(primary.result, primary.currency));
+        return { kind: 'success', text };
+      } catch (error) {
+        return { kind: 'error', text: `读取台账失败（dataDir: ${dataDir}）：${error instanceof Error ? error.message : String(error)}` };
       }
-      if (dominant === 'UNKNOWN') {
-        notes.push(`台账记录缺少币种标签，金额以 ? 标注${config.budgetMajor > 0 ? '，未应用月度预算' : ''}`);
-      } else if (mixed && config.budgetMajor > 0) {
-        notes.push(`预算仅应用于 ${dominant}`);
-      }
-      if (skipped > 0) notes.push(`台账里有 ${skipped} 行损坏/不完整被跳过`);
-      const sections = forecasts.map(({ currency, result }) => {
-        const rendered = renderForecast(result, currency);
-        return mixed ? `【${currency}】\n${rendered}` : rendered;
-      });
-      const text = sections.join('\n\n') + (notes.length ? `\n⚠ ${notes.join('；')}` : '');
-      publish(composeForecastSummary(primary.result, primary.currency));
-      return { kind: 'success', text };
     },
   });
 

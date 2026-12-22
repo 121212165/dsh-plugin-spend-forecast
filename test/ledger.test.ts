@@ -6,11 +6,11 @@
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { apply, readLedger } from '../src/plugin.ts';
+import { apply, expandHome, readLedger } from '../src/plugin.ts';
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'spend-forecast-'));
@@ -21,7 +21,7 @@ function tempDir(): string {
 interface CapturedCommand {
   name: string;
   description: string;
-  handler: () => { kind: string; text: string };
+  handler: (args?: { rawInput?: string | undefined }) => { kind: string; text: string };
 }
 
 /** Mount the real apply() over a throwaway ledger directory. The forecast
@@ -158,4 +158,61 @@ test('/forecast publishes the forecast.json contract for /today to mirror', () =
   const fresh = mount();
   fresh.commands[0]!.handler();
   assert.equal(existsSync(join(fresh.dataDir, 'forecast.json')), false, 'no ledger, no contract file');
+});
+
+test('expandHome only expands ~, ~/ and ~\\ paths', () => {
+  assert.equal(expandHome('~'), homedir());
+  assert.equal(expandHome('~foo'), '~foo');
+  assert.equal(expandHome('~foo/bar.json'), '~foo/bar.json');
+  assert.ok(expandHome('~\\x').endsWith('x'));
+  assert.ok(expandHome('~/x').endsWith('x'));
+});
+
+test('/forecast rejects trailing arguments', () => {
+  const { commands } = mount();
+  const result = commands[0]!.handler({ rawInput: 'foo' });
+  assert.equal(result.kind, 'error');
+  assert.ok(result.text.includes('不接受参数'), result.text);
+});
+
+test('blocked dataDir is a clean command error, not ENOTDIR', () => {
+  const dir = tempDir();
+  const file = join(dir, 'ledger-is-a-file');
+  writeFileSync(file, 'blocked', 'utf8');
+  const { commands } = mount({ dataDir: file });
+  const result = commands[0]!.handler();
+  assert.equal(result.kind, 'error');
+  assert.ok(result.text.includes('读取台账失败'), result.text);
+  assert.ok(result.text.includes('dataDir 不是目录'), result.text);
+  assert.ok(!result.text.includes('ENOTDIR'), result.text);
+});
+
+test('a directory named like a ledger month file is ignored, not read as EISDIR', () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, 'ledger-2026-11.jsonl'), JSON.stringify({ at: '2026-11-01T00:00:00.000Z', costMicros: 1_000_000, currency: 'CNY' }) + '\n', 'utf8');
+  mkdirSync(join(dir, 'ledger-2026-12.jsonl'));
+  const all = readLedger(dir);
+  assert.equal(all.records.length, 1);
+  assert.equal(all.skipped, 0);
+});
+
+test('ledger rows with non-string currency/modelId/provider are skipped with a visible note', () => {
+  const { commands, dataDir } = mount();
+  const at = new Date().toISOString();
+  writeFileSync(
+    join(dataDir, 'ledger-2026-12.jsonl'),
+    [
+      { at, costMicros: 1_000_000, currency: 'CNY', modelId: 'gpt-6.2-sol' },
+      { at, costMicros: 2_000_000, currency: 123 },
+      { at, costMicros: 3_000_000, currency: 'CNY', modelId: 42 },
+      { at, costMicros: 4_000_000, currency: 'CNY', provider: { bad: true } },
+    ].map((row) => JSON.stringify(row)).join('\n') + '\n',
+    'utf8',
+  );
+  const dumped = readLedger(dataDir);
+  assert.equal(dumped.records.length, 1);
+  assert.equal(dumped.skipped, 3);
+  const result = commands[0]!.handler();
+  assert.equal(result.kind, 'success', result.text);
+  assert.ok(result.text.includes('3 行损坏/不完整被跳过'), result.text);
 });
